@@ -1,48 +1,57 @@
-# Tiny Tapeout project information (Wokwi project)
+# Tiny Tapeout project information
 project:
-  wokwi_id: "482555508002137089" # Set this to the ID of your Wokwi project (the number from the project's URL)
-  title: "ascii to 7seg decoder" # Project title
-  author: "cider" # Your name
-  discord: "" # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description: "ascii to 7seg decoder" # One line description of what your project does
-  language: "Wokwi" # other examples include SystemVerilog, Amaranth, VHDL, etc
-  clock_hz: 0 # Clock frequency in Hz (or 0 if not applicable)
+  title:        "Kitchen e-ink 7-segment display" # Project title
+  author:       "cider" # Your name
+  discord:      "" # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
+  description:  "Framebufferless SSD1681 200x200 e-ink 7-segment ASCII display and kitchen timer" # One line description of what your project does
+  language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
+  clock_hz:     10000000 # Clock frequency in Hz (or 0 if not applicable)
 
   # How many tiles your design occupies? A single tile is about 340x160 uM.
   tiles: "1x1" # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 3x4 or 4x4
+
+  # Your top module name must start with "tt_um_". Make it unique by including your github username:
+  top_module:   "tt_um_pcider_eink_kitchen"
+
+  # List your project's source files here.
+  # Source files must be in ./src and you must list each source file separately, one per line.
+  # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
+  source_files:
+    - "project.v"
+    - "ascii_7seg.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
   # Inputs
-  ui[0]: ""
-  ui[1]: ""
-  ui[2]: ""
-  ui[3]: ""
-  ui[4]: ""
-  ui[5]: ""
-  ui[6]: ""
-  ui[7]: ""
+  ui[0]: "DATA[0] (ASCII[0] / MIN[0])"
+  ui[1]: "DATA[1] (ASCII[1] / MIN[1])"
+  ui[2]: "DATA[2] (ASCII[2] / MIN[2])"
+  ui[3]: "DATA[3] (ASCII[3] / MIN[3])"
+  ui[4]: "DATA[4] (ASCII[4] / MIN[4])"
+  ui[5]: "DATA[5] (ASCII[5] / MIN[5])"
+  ui[6]: "DATA[6] (ASCII[6])"
+  ui[7]: "MODE (1=TEXT, 0=TIMER)"
 
   # Outputs
-  uo[0]: ""
-  uo[1]: ""
-  uo[2]: ""
-  uo[3]: ""
+  uo[0]: "BUZZER (~2 kHz alarm)"
+  uo[1]: "TIMER_RUN"
+  uo[2]: "ALARM"
+  uo[3]: "PANEL_BUSY"
   uo[4]: ""
   uo[5]: ""
   uo[6]: ""
   uo[7]: ""
 
   # Bidirectional pins
-  uio[0]: ""
-  uio[1]: ""
-  uio[2]: ""
-  uio[3]: ""
-  uio[4]: ""
-  uio[5]: ""
-  uio[6]: ""
-  uio[7]: ""
+  uio[0]: "ECS (panel CS, active low)"
+  uio[1]: "MOSI"
+  uio[2]: "KEY (enter/start, active high)"
+  uio[3]: "SCK"
+  uio[4]: "SRCS (SRAM CS, held high)"
+  uio[5]: "RSTB (panel reset, active low)"
+  uio[6]: "BUSY (panel busy, active high)"
+  uio[7]: "D/C (0=cmd, 1=data)"
 
 # Do not change!
 yaml_version: 6
