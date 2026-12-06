@@ -11,6 +11,10 @@ You can also include images in this folder and reference them in the markdown. E
 
 **Kitchen e-ink 7-segment display** (`tt_um_pcider_eink_kitchen`) drives a 1.54" 200x200 black-and-white e-paper panel with an **SSD1681** controller directly over 4-wire SPI with **no framebuffer**. Every pixel is computed on the fly while streaming 5,000 bytes (`0x24` write B/W RAM) to the display at 2.5 MHz (SPI mode 0, MSB first, `clk / 4` from a 10 MHz system clock).
 
+![Simulated panel after typing EGGS](eggs.png)
+
+*The 200x200 panel as drawn in simulation after typing E, G, G, S.*
+
 ### Display layout
 
 - **200x200 pixels** (25 bytes per row, MSB = leftmost pixel, `1` = white, `0` = black).
