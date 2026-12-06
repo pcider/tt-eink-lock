@@ -19,6 +19,7 @@ project:
   source_files:
     - "project.v"
     - "ascii_7seg.v"
+    - "lock.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
@@ -38,7 +39,7 @@ pinout:
   uo[1]: "TIMER_RUN"
   uo[2]: "ALARM"
   uo[3]: "PANEL_BUSY"
-  uo[4]: ""
+  uo[4]: "LOCK_STATUS (CTF)"
   uo[5]: ""
   uo[6]: ""
   uo[7]: ""

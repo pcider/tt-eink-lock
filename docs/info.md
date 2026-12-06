@@ -28,6 +28,7 @@ You can also include images in this folder and reference them in the markdown. E
 - **TEXT mode (`ui[7] = 1`)**: Each debounced rising edge of `KEY` (`uio[2]`, 20 ms debounce) shifts the 4-character buffer left by one slot, appends the 7-bit ASCII code on `ui[6:0]`, and triggers a redraw.
 - **TIMER mode (`ui[7] = 0`)**: A debounced `KEY` press loads `MM = ui[5:0]` (`0` maps to `1` minute) and `SS = 00`, starts counting down once per second, and displays `MM:SS` with the colon. The panel redraws on start, every time seconds is a multiple of 10 (`:50`, `:40`, `:30`, `:20`, `:10`), and at `00:00`. At `00:00` the timer stops, asserts `ALARM` (`uo[2] = 1`), drives a ~2 kHz square wave on `BUZZER` (`uo[0]`), and redraws `"donE"`. Pressing `KEY` silences the alarm immediately; it also stops automatically after 60 s.
 - **Queued redraws & deep sleep**: Each redraw pulses `RSTB` low for 10 ms, waits 10 ms and `BUSY = 0` (with a 5 s timeout so the chip never hangs if no panel is connected), runs the full SSD1681 init + `0x24` pixel stream + `0x22 F7` / `0x20` OTP refresh, waits for `BUSY = 0`, and puts the panel into deep sleep (`0x10 0x01`). Any redraw requested while an update is in progress is latched and executed right after the current update finishes.
+- **CTF lock**: Entering a hidden 4-character code in `TEXT` mode unlocks a hidden message on the display and sets `uo[4]` high until reset.
 
 ## Pinout
 
@@ -39,7 +40,8 @@ You can also include images in this folder and reference them in the markdown. E
 | `uo[1]` | `TIMER_RUN` | Output | `1` while countdown timer is running |
 | `uo[2]` | `ALARM` | Output | `1` while alarm is active (timer reached `00:00`) |
 | `uo[3]` | `PANEL_BUSY` | Output | `1` while a panel redraw sequence is in progress |
-| `uo[7:4]` |: | Output | Unused, tied to `0` |
+| `uo[4]` | `LOCK_STATUS` | Output | Lock status (part of a CTF challenge) |
+| `uo[7:5]` | | Output | Unused, tied to `0` |
 | `uio[0]` | `ECS` | Output | Panel SPI chip select (active low) |
 | `uio[1]` | `MOSI` | Output | SPI MOSI (MSB first, mode 0) |
 | `uio[2]` | `KEY` | Input | Enter / Start / Silence alarm button (active high, 20 ms debounced) |

@@ -12,3 +12,4 @@ test/gate_level_netlist.v
 .ref/
 test/out/
 test/*.fst
+test/lock_params.vh

@@ -1,6 +1,10 @@
 `default_nettype none
 `timescale 1ns / 1ps
 
+`ifndef LOCK_S0
+`include "lock_params.vh"
+`endif
+
 module tb_eink;
 
     // Fast timing parameters for simulation
@@ -27,10 +31,11 @@ module tb_eink;
     wire rstb   = uio_out[5];
     wire dc     = uio_out[7];
 
-    wire buzzer     = uo_out[0];
-    wire timer_run  = uo_out[1];
-    wire alarm_out  = uo_out[2];
-    wire panel_busy = uo_out[3];
+    wire buzzer      = uo_out[0];
+    wire timer_run   = uo_out[1];
+    wire alarm_out   = uo_out[2];
+    wire panel_busy  = uo_out[3];
+    wire lock_status = uo_out[4];
 
     reg  key_drv;
     reg  busy_drv;
@@ -406,8 +411,8 @@ module tb_eink;
                 $display("ERROR [PIN]: SRCS (uio[4]) = %b, expected 1", srcs);
                 err_count = err_count + 1;
             end
-            if (uo_out[7:4] !== 4'b0000) begin
-                $display("ERROR [PIN]: uo[7:4] = %b, expected 0000", uo_out[7:4]);
+            if (uo_out[7:5] !== 3'b000) begin
+                $display("ERROR [PIN]: uo[7:5] = %b, expected 000", uo_out[7:5]);
                 err_count = err_count + 1;
             end
 
@@ -582,8 +587,94 @@ module tb_eink;
             $display("ERROR [TB]: expected 5 frames after EGGS, got %0d", frame_count);
             err_count = err_count + 1;
         end
+        if (lock_status !== 1'b0) begin
+            $display("ERROR [TB]: expected lock_status=0 after EGGS");
+            err_count = err_count + 1;
+        end
 
-        // 3. TIMER mode: ui[5:0] = 1 (1 minute)
+        // 2b. TEXT mode: enter wrong 4-letter word ("SALT") -> stays locked
+        $display("=== Phase 2b: TEXT mode wrong word (S, A, L, T) ===");
+        ui_in = {1'b1, 7'h53}; // 'S'
+        wait_clks(5);
+        press_key();
+        wait_panel_idle(250_000);
+
+        ui_in = {1'b1, 7'h41}; // 'A'
+        wait_clks(5);
+        press_key();
+        wait_panel_idle(250_000);
+
+        ui_in = {1'b1, 7'h4C}; // 'L'
+        wait_clks(5);
+        press_key();
+        wait_panel_idle(250_000);
+
+        ui_in = {1'b1, 7'h54}; // 'T'
+        wait_clks(5);
+        press_key();
+        wait_panel_idle(250_000);
+
+        if (frame_count != 9) begin
+            $display("ERROR [TB]: expected 9 frames after SALT, got %0d", frame_count);
+            err_count = err_count + 1;
+        end
+        if (lock_status !== 1'b0) begin
+            $display("ERROR [TB]: expected lock_status=0 after wrong word");
+            err_count = err_count + 1;
+        end
+
+        // 2c. TEXT mode: enter secret word from generator defines -> unlocks and shows flag
+        $display("=== Phase 2c: TEXT mode secret unlock ===");
+        ui_in = {1'b1, `LOCK_S0};
+        wait_clks(5);
+        press_key();
+        wait_panel_idle(250_000);
+
+        ui_in = {1'b1, `LOCK_S1};
+        wait_clks(5);
+        press_key();
+        wait_panel_idle(250_000);
+
+        ui_in = {1'b1, `LOCK_S2};
+        wait_clks(5);
+        press_key();
+        wait_panel_idle(250_000);
+
+        if (lock_status !== 1'b0) begin
+            $display("ERROR [TB]: expected lock_status=0 before final secret char");
+            err_count = err_count + 1;
+        end
+
+        ui_in = {1'b1, `LOCK_S3};
+        wait_clks(5);
+        press_key();
+        wait_panel_idle(250_000);
+
+        if (frame_count != 13) begin
+            $display("ERROR [TB]: expected 13 frames after unlock, got %0d", frame_count);
+            err_count = err_count + 1;
+        end
+        if (lock_status !== 1'b1) begin
+            $display("ERROR [TB]: expected lock_status=1 after secret word");
+            err_count = err_count + 1;
+        end
+
+        // Enter another character in TEXT mode: lock_status stays 1 and flag stays displayed
+        ui_in = {1'b1, 7'h58}; // 'X'
+        wait_clks(5);
+        press_key();
+        wait_panel_idle(250_000);
+
+        if (frame_count != 14) begin
+            $display("ERROR [TB]: expected 14 frames after post-unlock char, got %0d", frame_count);
+            err_count = err_count + 1;
+        end
+        if (lock_status !== 1'b1) begin
+            $display("ERROR [TB]: expected lock_status=1 to remain latched after extra char");
+            err_count = err_count + 1;
+        end
+
+        // 3. TIMER mode: ui[5:0] = 1 (1 minute) -- unchanged while unlocked
         $display("=== Phase 3: TIMER mode (1 minute countdown) ===");
         ui_in = {1'b0, 1'b0, 6'd1};
         wait_clks(5);
@@ -612,8 +703,12 @@ module tb_eink;
         // Wait for 'donE' frame to finish redrawing
         wait_panel_idle(250_000);
 
-        if (frame_count != 12) begin
-            $display("ERROR [TB]: expected 12 total frames (0..11), got %0d", frame_count);
+        if (frame_count != 21) begin
+            $display("ERROR [TB]: expected 21 total frames (0..20), got %0d", frame_count);
+            err_count = err_count + 1;
+        end
+        if (lock_status !== 1'b1) begin
+            $display("ERROR [TB]: expected lock_status=1 to persist through TIMER mode");
             err_count = err_count + 1;
         end
 
@@ -658,6 +753,10 @@ module tb_eink;
         end
         if (buz_edges != 0) begin
             $display("ERROR [TB]: buzzer still active after KEY silence (high clks=%0d)", buz_edges);
+            err_count = err_count + 1;
+        end
+        if (lock_status !== 1'b1) begin
+            $display("ERROR [TB]: expected lock_status=1 to persist after alarm silence");
             err_count = err_count + 1;
         end
 

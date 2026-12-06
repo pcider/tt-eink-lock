@@ -150,6 +150,25 @@ module tt_um_pcider_eink_kitchen #(
     reg [6:0]  text_buf1;
     reg [6:0]  text_buf2;
     reg [6:0]  text_buf3;
+    reg        unlocked;
+
+    wire       lock_match;
+    wire [6:0] flag0;
+    wire [6:0] flag1;
+    wire [6:0] flag2;
+    wire [6:0] flag3;
+
+    lock_core u_lock (
+        .c0   (text_buf0),
+        .c1   (text_buf1),
+        .c2   (text_buf2),
+        .c3   (text_buf3),
+        .match(lock_match),
+        .flag0(flag0),
+        .flag1(flag1),
+        .flag2(flag2),
+        .flag3(flag3)
+    );
 
     reg [1:0]  disp_kind;
     reg        timer_running;
@@ -199,6 +218,7 @@ module tt_um_pcider_eink_kitchen #(
             text_buf1     <= 7'h20;
             text_buf2     <= 7'h20;
             text_buf3     <= 7'h20;
+            unlocked      <= 1'b0;
             disp_kind     <= DISP_TEXT;
             timer_running <= 1'b0;
             alarm_on      <= 1'b0;
@@ -208,6 +228,11 @@ module tt_um_pcider_eink_kitchen #(
             sec_ones      <= 4'd0;
             sec_cnt       <= 10'd0;
         end else begin
+            // Latch lock status once text_buf0..3 matches; cleared only by rst_n
+            if (lock_match) begin
+                unlocked <= 1'b1;
+            end
+
             // 1-second millisecond counter
             if (!(timer_running || alarm_on)) begin
                 sec_cnt <= 10'd0;
@@ -356,12 +381,21 @@ module tt_um_pcider_eink_kitchen #(
                 endcase
             end
             default: begin // DISP_TEXT
-                case (pix_slot)
-                    2'd0: cur_ascii = text_buf0;
-                    2'd1: cur_ascii = text_buf1;
-                    2'd2: cur_ascii = text_buf2;
-                    2'd3: cur_ascii = text_buf3;
-                endcase
+                if (unlocked) begin
+                    case (pix_slot)
+                        2'd0: cur_ascii = flag0;
+                        2'd1: cur_ascii = flag1;
+                        2'd2: cur_ascii = flag2;
+                        2'd3: cur_ascii = flag3;
+                    endcase
+                end else begin
+                    case (pix_slot)
+                        2'd0: cur_ascii = text_buf0;
+                        2'd1: cur_ascii = text_buf1;
+                        2'd2: cur_ascii = text_buf2;
+                        2'd3: cur_ascii = text_buf3;
+                    endcase
+                end
             end
         endcase
     end
@@ -765,7 +799,7 @@ module tt_um_pcider_eink_kitchen #(
     // -------------------------------------------------------------------------
     wire panel_busy = (fsm_state != S_IDLE);
 
-    assign uo_out  = {4'b0000, panel_busy, alarm_on, timer_running, buz_out};
+    assign uo_out  = {3'b000, unlocked, panel_busy, alarm_on, timer_running, buz_out};
 
     // uio: [7]=D/C, [6]=BUSY(in), [5]=RSTB, [4]=SRCS(1), [3]=SCK, [2]=KEY(in), [1]=MOSI, [0]=ECS
     assign uio_out = {dc_r, 1'b0, rstb_r, 1'b1, sck_r, 1'b0, spi_shift[7], cs_n_r};
