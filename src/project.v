@@ -16,12 +16,13 @@
 `timescale 1ns / 1ps
 
 module tt_um_pcider_eink_kitchen #(
-    parameter integer CLK_HZ         = 10_000_000,
-    parameter integer TICKS_PER_SEC  = CLK_HZ,         // 1 s
-    parameter integer RESET_TICKS    = CLK_HZ / 100,   // 10 ms
-    parameter integer DEBOUNCE_TICKS = CLK_HZ / 50,    // 20 ms
-    parameter integer BUSY_TIMEOUT   = CLK_HZ * 5,     // 5 s
-    parameter integer BUZZER_HALF    = CLK_HZ / 4000   // 250 us (~2 kHz)
+    parameter integer CLK_HZ       = 10_000_000,
+    parameter integer TICKS_PER_MS = CLK_HZ / 1000, // 1 ms
+    parameter integer DEBOUNCE_MS  = 20,            // 20 ms
+    parameter integer SEC_MS       = 1000,          // 1 s (1000 ms)
+    parameter integer RESET_MS     = 10,            // 10 ms
+    parameter integer BUSY_TO_MS   = 5000,          // 5 s (5000 ms)
+    parameter integer BUZZER_BIT   = 11             // ~2.4 kHz from ms_cnt[11] at 10 MHz
 ) (
     input  wire [7:0] ui_in,    // Dedicated inputs
     output wire [7:0] uo_out,   // Dedicated outputs
@@ -34,20 +35,32 @@ module tt_um_pcider_eink_kitchen #(
 );
 
     // -------------------------------------------------------------------------
-    // Sized timing thresholds
+    // Sized timing thresholds & free-running 1 ms prescaler
     // -------------------------------------------------------------------------
-    localparam [25:0] RESET_LAST   = RESET_TICKS - 1;
-    localparam [25:0] BUSY_TO_LAST = BUSY_TIMEOUT - 1;
-    localparam [17:0] DEB_LAST     = DEBOUNCE_TICKS - 1;
-    localparam [23:0] SEC_LAST     = TICKS_PER_SEC - 1;
-    localparam [11:0] BUZ_LAST     = BUZZER_HALF - 1;
+    localparam [13:0] MS_LAST      = TICKS_PER_MS - 1;
+    localparam [4:0]  DEB_LAST     = DEBOUNCE_MS - 1;
+    localparam [9:0]  SEC_LAST     = SEC_MS - 1;
+    localparam [12:0] RESET_LAST   = RESET_MS - 1;
+    localparam [12:0] BUSY_TO_LAST = BUSY_TO_MS - 1;
+
+    reg [13:0] ms_cnt;
+    wire       ms_tick = (ms_cnt == MS_LAST);
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            ms_cnt <= 14'd0;
+        end else if (ms_tick) begin
+            ms_cnt <= 14'd0;
+        end else begin
+            ms_cnt <= ms_cnt + 14'd1;
+        end
+    end
 
     // -------------------------------------------------------------------------
-    // 2-FF synchronizers for asynchronous external inputs
+    // 2-FF synchronizers for asynchronous external inputs (KEY and BUSY)
     // -------------------------------------------------------------------------
-    reg       key_s1,  key_s2;
-    reg       busy_s1, busy_s2;
-    reg [7:0] ui_s1,   ui_s2;
+    reg key_s1,  key_s2;
+    reg busy_s1, busy_s2;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -55,39 +68,37 @@ module tt_um_pcider_eink_kitchen #(
             key_s2  <= 1'b0;
             busy_s1 <= 1'b0;
             busy_s2 <= 1'b0;
-            ui_s1   <= 8'd0;
-            ui_s2   <= 8'd0;
         end else begin
             key_s1  <= uio_in[2];
             key_s2  <= key_s1;
             busy_s1 <= uio_in[6];
             busy_s2 <= busy_s1;
-            ui_s1   <= ui_in;
-            ui_s2   <= ui_s1;
         end
     end
 
     // -------------------------------------------------------------------------
-    // KEY debouncer (require stable level for DEBOUNCE_TICKS)
+    // KEY debouncer (require stable level for DEBOUNCE_MS)
     // -------------------------------------------------------------------------
-    reg        key_stable;
-    reg        key_prev;
-    reg [17:0] deb_cnt;
+    reg       key_stable;
+    reg       key_prev;
+    reg [4:0] deb_cnt;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             key_stable <= 1'b0;
             key_prev   <= 1'b0;
-            deb_cnt    <= 18'd0;
+            deb_cnt    <= 5'd0;
         end else begin
             key_prev <= key_stable;
             if (key_s2 == key_stable) begin
-                deb_cnt <= 18'd0;
-            end else if (deb_cnt >= DEB_LAST) begin
-                key_stable <= key_s2;
-                deb_cnt    <= 18'd0;
-            end else begin
-                deb_cnt <= deb_cnt + 18'd1;
+                deb_cnt <= 5'd0;
+            end else if (ms_tick) begin
+                if (deb_cnt == DEB_LAST) begin
+                    key_stable <= key_s2;
+                    deb_cnt    <= 5'd0;
+                end else begin
+                    deb_cnt <= deb_cnt + 5'd1;
+                end
             end
         end
     end
@@ -97,7 +108,7 @@ module tt_um_pcider_eink_kitchen #(
     // -------------------------------------------------------------------------
     // Binary (0..63, 0->1) to BCD conversion for TIMER load
     // -------------------------------------------------------------------------
-    wire [5:0] load_min_raw = (ui_s2[5:0] == 6'd0) ? 6'd1 : ui_s2[5:0];
+    wire [5:0] load_min_raw = (ui_in[5:0] == 6'd0) ? 6'd1 : ui_in[5:0];
     reg  [2:0] load_min_tens;
     reg  [5:0] load_min_rem;
 
@@ -148,59 +159,40 @@ module tt_um_pcider_eink_kitchen #(
     reg [2:0]  sec_tens;
     reg [3:0]  sec_ones;
     reg [5:0]  alarm_sec;
-    reg [23:0] sec_cnt;
+    reg [9:0]  sec_cnt;
 
-    // Next BCD value when decrementing timer by 1 second
+    // Next BCD value when decrementing timer by 10 seconds
     reg [2:0] nxt_min_tens;
     reg [3:0] nxt_min_ones;
     reg [2:0] nxt_sec_tens;
-    reg [3:0] nxt_sec_ones;
 
     always @(*) begin
         nxt_min_tens = min_tens;
         nxt_min_ones = min_ones;
-        nxt_sec_tens = sec_tens;
-        nxt_sec_ones = sec_ones;
 
-        if (sec_ones != 4'd0) begin
-            nxt_sec_ones = sec_ones - 4'd1;
+        if (sec_tens != 3'd0) begin
+            nxt_sec_tens = sec_tens - 3'd1;
         end else begin
-            nxt_sec_ones = 4'd9;
-            if (sec_tens != 3'd0) begin
-                nxt_sec_tens = sec_tens - 3'd1;
+            nxt_sec_tens = 3'd5;
+            if (min_ones != 4'd0) begin
+                nxt_min_ones = min_ones - 4'd1;
             end else begin
-                nxt_sec_tens = 3'd5;
-                if (min_ones != 4'd0) begin
-                    nxt_min_ones = min_ones - 4'd1;
-                end else begin
-                    nxt_min_ones = 4'd9;
-                    if (min_tens != 3'd0) begin
-                        nxt_min_tens = min_tens - 3'd1;
-                    end
+                nxt_min_ones = 4'd9;
+                if (min_tens != 3'd0) begin
+                    nxt_min_tens = min_tens - 3'd1;
                 end
             end
         end
     end
 
-    wire nxt_is_zero = (nxt_min_tens == 3'd0) && (nxt_min_ones == 4'd0) &&
-                       (nxt_sec_tens == 3'd0) && (nxt_sec_ones == 4'd0);
+    wire last_ten_sec = (min_tens == 3'd0) && (min_ones == 4'd0) && (sec_tens == 3'd1);
 
     // 1-second tick pulse (active when timer is running or alarm is active)
-    wire sec_tick = (timer_running || alarm_on) && (sec_cnt >= SEC_LAST);
+    wire sec_tick = (timer_running || alarm_on) && ms_tick && (sec_cnt == SEC_LAST);
+    wire ten_sec_tick = timer_running && sec_tick && (sec_ones == 4'd9);
 
     // Redraw request pulse
-    reg redraw_req;
-
-    always @(*) begin
-        redraw_req = 1'b0;
-        if (key_rise && !alarm_on) begin
-            redraw_req = 1'b1;
-        end else if (timer_running && sec_tick) begin
-            if (nxt_is_zero || (nxt_sec_ones == 4'd0)) begin
-                redraw_req = 1'b1;
-            end
-        end
-    end
+    wire redraw_req = (key_rise && !alarm_on) || ten_sec_tick;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -216,15 +208,17 @@ module tt_um_pcider_eink_kitchen #(
             sec_tens      <= 3'd0;
             sec_ones      <= 4'd0;
             alarm_sec     <= 6'd0;
-            sec_cnt       <= 24'd0;
+            sec_cnt       <= 10'd0;
         end else begin
-            // 1-second prescaler
+            // 1-second millisecond counter
             if (!(timer_running || alarm_on)) begin
-                sec_cnt <= 24'd0;
-            end else if (sec_cnt >= SEC_LAST) begin
-                sec_cnt <= 24'd0;
-            end else begin
-                sec_cnt <= sec_cnt + 24'd1;
+                sec_cnt <= 10'd0;
+            end else if (ms_tick) begin
+                if (sec_cnt == SEC_LAST) begin
+                    sec_cnt <= 10'd0;
+                end else begin
+                    sec_cnt <= sec_cnt + 10'd1;
+                end
             end
 
             // KEY press handling
@@ -233,12 +227,12 @@ module tt_um_pcider_eink_kitchen #(
                     // Silence active alarm
                     alarm_on  <= 1'b0;
                     alarm_sec <= 6'd0;
-                end else if (ui_s2[7]) begin
+                end else if (ui_in[7]) begin
                     // TEXT mode: shift left and append ui_in[6:0]
                     text_buf0 <= text_buf1;
                     text_buf1 <= text_buf2;
                     text_buf2 <= text_buf3;
-                    text_buf3 <= ui_s2[6:0];
+                    text_buf3 <= ui_in[6:0];
                     disp_kind <= DISP_TEXT;
                 end else begin
                     // TIMER mode: load MM:00, start countdown
@@ -249,20 +243,24 @@ module tt_um_pcider_eink_kitchen #(
                     timer_running <= 1'b1;
                     alarm_on      <= 1'b0;
                     alarm_sec     <= 6'd0;
-                    sec_cnt       <= 24'd0;
+                    sec_cnt       <= 10'd0;
                     disp_kind     <= DISP_TIMER;
                 end
             end else if (timer_running && sec_tick) begin
-                // Countdown 1 second
-                min_tens <= nxt_min_tens;
-                min_ones <= nxt_min_ones;
-                sec_tens <= nxt_sec_tens;
-                sec_ones <= nxt_sec_ones;
-                if (nxt_is_zero) begin
-                    timer_running <= 1'b0;
-                    alarm_on      <= 1'b1;
-                    alarm_sec     <= 6'd0;
-                    disp_kind     <= DISP_DONE;
+                // Countdown 1 second (update displayed 10s digits every 10th second)
+                if (sec_ones != 4'd9) begin
+                    sec_ones <= sec_ones + 4'd1;
+                end else begin
+                    sec_ones <= 4'd0;
+                    min_tens <= nxt_min_tens;
+                    min_ones <= nxt_min_ones;
+                    sec_tens <= nxt_sec_tens;
+                    if (last_ten_sec) begin
+                        timer_running <= 1'b0;
+                        alarm_on      <= 1'b1;
+                        alarm_sec     <= 6'd0;
+                        disp_kind     <= DISP_DONE;
+                    end
                 end
             end else if (alarm_on && sec_tick) begin
                 // Auto-stop alarm after 60 s
@@ -277,34 +275,9 @@ module tt_um_pcider_eink_kitchen #(
     end
 
     // -------------------------------------------------------------------------
-    // Piezo buzzer (~2 kHz square wave while alarm_on)
+    // Piezo buzzer (~2-2.4 kHz from prescaler bit while alarm_on)
     // -------------------------------------------------------------------------
-    reg [11:0] buz_cnt;
-    reg        buz_out;
-
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            buz_cnt <= 12'd0;
-            buz_out <= 1'b0;
-        end else if (!alarm_on) begin
-            buz_cnt <= 12'd0;
-            buz_out <= 1'b0;
-        end else if (buz_cnt >= BUZ_LAST) begin
-            buz_cnt <= 12'd0;
-            buz_out <= ~buz_out;
-        end else begin
-            buz_cnt <= buz_cnt + 12'd1;
-        end
-    end
-
-    // -------------------------------------------------------------------------
-    // Display snapshot (captured when a redraw begins so frames never tear)
-    // -------------------------------------------------------------------------
-    reg [6:0] snap_c0;
-    reg [6:0] snap_c1;
-    reg [6:0] snap_c2;
-    reg [6:0] snap_c3;
-    reg       snap_colon;
+    wire buz_out = alarm_on && ms_cnt[BUZZER_BIT];
 
     // -------------------------------------------------------------------------
     // SSD1681 Command ROM (30 entries: {dc, cs_end, byte})
@@ -368,14 +341,34 @@ module tt_um_pcider_eink_kitchen #(
     reg        pix_byte_ready;
     reg [12:0] pix_byte_cnt;
 
-    // Select active slot's ASCII code and decode via shared single LUT
+    // Select active slot's ASCII code directly from live state via shared single LUT
     reg [6:0] cur_ascii;
     always @(*) begin
-        case (pix_slot)
-            2'd0: cur_ascii = snap_c0;
-            2'd1: cur_ascii = snap_c1;
-            2'd2: cur_ascii = snap_c2;
-            2'd3: cur_ascii = snap_c3;
+        case (disp_kind)
+            DISP_TIMER: begin
+                case (pix_slot)
+                    2'd0: cur_ascii = {4'b0110, min_tens};
+                    2'd1: cur_ascii = {3'b011,  min_ones};
+                    2'd2: cur_ascii = {4'b0110, sec_tens};
+                    2'd3: cur_ascii = 7'h30; // '0'
+                endcase
+            end
+            DISP_DONE: begin
+                case (pix_slot)
+                    2'd0: cur_ascii = 7'h64; // 'd'
+                    2'd1: cur_ascii = 7'h6F; // 'o'
+                    2'd2: cur_ascii = 7'h6E; // 'n'
+                    2'd3: cur_ascii = 7'h45; // 'E'
+                endcase
+            end
+            default: begin // DISP_TEXT
+                case (pix_slot)
+                    2'd0: cur_ascii = text_buf0;
+                    2'd1: cur_ascii = text_buf1;
+                    2'd2: cur_ascii = text_buf2;
+                    2'd3: cur_ascii = text_buf3;
+                endcase
+            end
         endcase
     end
 
@@ -389,7 +382,7 @@ module tt_um_pcider_eink_kitchen #(
     wire border_hit = (pix_x <= 8'd1) || (pix_x >= 8'd198) ||
                       (pix_y <= 8'd1) || (pix_y >= 8'd198);
 
-    wire colon_hit  = snap_colon &&
+    wire colon_hit  = (disp_kind == DISP_TIMER) &&
                       (pix_x >= 8'd97) && (pix_x <= 8'd102) &&
                       (((pix_y >= 8'd72)  && (pix_y <= 8'd79)) ||
                        ((pix_y >= 8'd116) && (pix_y <= 8'd123)));
@@ -444,7 +437,7 @@ module tt_um_pcider_eink_kitchen #(
 
     reg [3:0]  fsm_state;
     reg        redraw_pending;
-    reg [25:0] wait_cnt;
+    reg [12:0] wait_cnt;
     reg        rstb_r;
     reg        cur_cs_end;
 
@@ -463,16 +456,10 @@ module tt_um_pcider_eink_kitchen #(
         if (!rst_n) begin
             fsm_state      <= S_IDLE;
             redraw_pending <= 1'b1; // draw initial blank frame after reset
-            wait_cnt       <= 26'd0;
+            wait_cnt       <= 13'd0;
             rstb_r         <= 1'b1;
             cmd_idx        <= 5'd0;
             cur_cs_end     <= 1'b1;
-
-            snap_c0        <= 7'h20;
-            snap_c1        <= 7'h20;
-            snap_c2        <= 7'h20;
-            snap_c3        <= 7'h20;
-            snap_colon     <= 1'b0;
 
             spi_state      <= SPI_IDLE;
             spi_div        <= 2'd0;
@@ -612,64 +599,44 @@ module tt_um_pcider_eink_kitchen #(
                 S_IDLE: begin
                     rstb_r <= 1'b1;
                     if (redraw_pending) begin
-                        // Snapshot display characters & colon
-                        case (disp_kind)
-                            DISP_TIMER: begin
-                                snap_c0    <= {4'b0110, min_tens};
-                                snap_c1    <= {3'b011,  min_ones};
-                                snap_c2    <= {4'b0110, sec_tens};
-                                snap_c3    <= {3'b011,  sec_ones};
-                                snap_colon <= 1'b1;
-                            end
-                            DISP_DONE: begin
-                                snap_c0    <= 7'h64; // 'd'
-                                snap_c1    <= 7'h6F; // 'o'
-                                snap_c2    <= 7'h6E; // 'n'
-                                snap_c3    <= 7'h45; // 'E'
-                                snap_colon <= 1'b0;
-                            end
-                            default: begin // DISP_TEXT
-                                snap_c0    <= text_buf0;
-                                snap_c1    <= text_buf1;
-                                snap_c2    <= text_buf2;
-                                snap_c3    <= text_buf3;
-                                snap_colon <= 1'b0;
-                            end
-                        endcase
                         rstb_r    <= 1'b0;
-                        wait_cnt  <= 26'd0;
+                        wait_cnt  <= 13'd0;
                         fsm_state <= S_RST_LOW;
                     end
                 end
 
                 S_RST_LOW: begin
                     rstb_r <= 1'b0;
-                    if (wait_cnt >= RESET_LAST) begin
-                        rstb_r    <= 1'b1;
-                        wait_cnt  <= 26'd0;
-                        fsm_state <= S_RST_HIGH;
-                    end else begin
-                        wait_cnt <= wait_cnt + 26'd1;
+                    if (ms_tick) begin
+                        if (wait_cnt == RESET_LAST) begin
+                            rstb_r    <= 1'b1;
+                            wait_cnt  <= 13'd0;
+                            fsm_state <= S_RST_HIGH;
+                        end else begin
+                            wait_cnt <= wait_cnt + 13'd1;
+                        end
                     end
                 end
 
                 S_RST_HIGH: begin
                     rstb_r <= 1'b1;
-                    if (wait_cnt >= RESET_LAST) begin
-                        wait_cnt  <= 26'd0;
-                        fsm_state <= S_WAIT_BUSY_RST;
-                    end else begin
-                        wait_cnt <= wait_cnt + 26'd1;
+                    if (ms_tick) begin
+                        if (wait_cnt == RESET_LAST) begin
+                            wait_cnt  <= 13'd0;
+                            fsm_state <= S_WAIT_BUSY_RST;
+                        end else begin
+                            wait_cnt <= wait_cnt + 13'd1;
+                        end
                     end
                 end
 
                 S_WAIT_BUSY_RST: begin
-                    if (!busy_s2 || (wait_cnt >= BUSY_TO_LAST)) begin
-                        wait_cnt  <= 26'd0;
+                    if (!busy_s2 || (ms_tick && (wait_cnt == BUSY_TO_LAST))) begin
+                        wait_cnt  <= 13'd0;
                         cmd_idx   <= 5'd0;
                         fsm_state <= S_SEND_CMD;
-                    end else begin
-                        wait_cnt <= wait_cnt + 26'd1;
+                    end else if (ms_tick) begin
+                        wait_cnt <= wait_cnt + 13'd1;
                     end
                 end
 
@@ -706,7 +673,7 @@ module tt_um_pcider_eink_kitchen #(
                     if (spi_state == SPI_IDLE) begin
                         if (cmd_idx == 5'd1) begin
                             // Just finished 0x12 SW reset
-                            wait_cnt  <= 26'd0;
+                            wait_cnt  <= 13'd0;
                             fsm_state <= S_SETTLE_SW;
                         end else if (cmd_idx == 5'd25) begin
                             // Just finished 0x24 Write RAM cmd; start pixel stream
@@ -724,7 +691,7 @@ module tt_um_pcider_eink_kitchen #(
                             fsm_state      <= S_PIX_PRE;
                         end else if (cmd_idx == 5'd28) begin
                             // Just finished 0x20 Master Activation
-                            wait_cnt  <= 26'd0;
+                            wait_cnt  <= 13'd0;
                             fsm_state <= S_SETTLE_ACT;
                         end else if (cmd_idx == 5'd30) begin
                             // Just finished 0x10 0x01 Deep Sleep
@@ -736,20 +703,22 @@ module tt_um_pcider_eink_kitchen #(
                 end
 
                 S_SETTLE_SW: begin
-                    if (wait_cnt == 26'd15) begin
-                        wait_cnt  <= 26'd0;
-                        fsm_state <= S_WAIT_BUSY_SW;
-                    end else begin
-                        wait_cnt <= wait_cnt + 26'd1;
+                    if (ms_tick) begin
+                        if (wait_cnt == 13'd1) begin
+                            wait_cnt  <= 13'd0;
+                            fsm_state <= S_WAIT_BUSY_SW;
+                        end else begin
+                            wait_cnt <= wait_cnt + 13'd1;
+                        end
                     end
                 end
 
                 S_WAIT_BUSY_SW: begin
-                    if (!busy_s2 || (wait_cnt >= BUSY_TO_LAST)) begin
-                        wait_cnt  <= 26'd0;
+                    if (!busy_s2 || (ms_tick && (wait_cnt == BUSY_TO_LAST))) begin
+                        wait_cnt  <= 13'd0;
                         fsm_state <= S_SEND_CMD;
-                    end else begin
-                        wait_cnt <= wait_cnt + 26'd1;
+                    end else if (ms_tick) begin
+                        wait_cnt <= wait_cnt + 13'd1;
                     end
                 end
 
@@ -794,20 +763,22 @@ module tt_um_pcider_eink_kitchen #(
                 end
 
                 S_SETTLE_ACT: begin
-                    if (wait_cnt == 26'd15) begin
-                        wait_cnt  <= 26'd0;
-                        fsm_state <= S_WAIT_BUSY_ACT;
-                    end else begin
-                        wait_cnt <= wait_cnt + 26'd1;
+                    if (ms_tick) begin
+                        if (wait_cnt == 13'd1) begin
+                            wait_cnt  <= 13'd0;
+                            fsm_state <= S_WAIT_BUSY_ACT;
+                        end else begin
+                            wait_cnt <= wait_cnt + 13'd1;
+                        end
                     end
                 end
 
                 S_WAIT_BUSY_ACT: begin
-                    if (!busy_s2 || (wait_cnt >= BUSY_TO_LAST)) begin
-                        wait_cnt  <= 26'd0;
+                    if (!busy_s2 || (ms_tick && (wait_cnt == BUSY_TO_LAST))) begin
+                        wait_cnt  <= 13'd0;
                         fsm_state <= S_SEND_CMD;
-                    end else begin
-                        wait_cnt <= wait_cnt + 26'd1;
+                    end else if (ms_tick) begin
+                        wait_cnt <= wait_cnt + 13'd1;
                     end
                 end
 

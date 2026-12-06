@@ -4,12 +4,10 @@
 module tb_eink;
 
     // Fast timing parameters for simulation
-    localparam integer CLK_HZ         = 10_000_000;
-    localparam integer TICKS_PER_SEC  = 20_000;     // 10 s = 200,000 clks (> ~162k clks/frame)
-    localparam integer RESET_TICKS    = 20;
-    localparam integer DEBOUNCE_TICKS = 10;
-    localparam integer BUSY_TIMEOUT   = 10_000;
-    localparam integer BUZZER_HALF    = 25;
+    localparam integer CLK_HZ       = 10_000_000;
+    localparam integer TICKS_PER_MS = 20;           // 10 s = 200,000 clks (> ~162k clks/frame)
+    localparam integer DEBOUNCE_MS  = 20;
+    localparam integer BUZZER_BIT   = 2;
 
     // DUT signals
     reg        clk;
@@ -44,12 +42,10 @@ module tb_eink;
     end
 
     tt_um_pcider_eink_kitchen #(
-        .CLK_HZ        (CLK_HZ),
-        .TICKS_PER_SEC (TICKS_PER_SEC),
-        .RESET_TICKS   (RESET_TICKS),
-        .DEBOUNCE_TICKS(DEBOUNCE_TICKS),
-        .BUSY_TIMEOUT  (BUSY_TIMEOUT),
-        .BUZZER_HALF   (BUZZER_HALF)
+        .CLK_HZ      (CLK_HZ),
+        .TICKS_PER_MS(TICKS_PER_MS),
+        .DEBOUNCE_MS (DEBOUNCE_MS),
+        .BUZZER_BIT  (BUZZER_BIT)
     ) dut (
         .ui_in  (ui_in),
         .uo_out (uo_out),
@@ -523,16 +519,16 @@ module tb_eink;
 
     task automatic press_key;
         begin
-            // Brief bounce glitch (< DEBOUNCE_TICKS) to verify debouncer rejects noise
+            // Brief bounce glitch (< DEBOUNCE_MS * TICKS_PER_MS) to verify debouncer rejects noise
             key_drv = 1'b1;
             wait_clks(3);
             key_drv = 1'b0;
             wait_clks(3);
-            // Solid press (> DEBOUNCE_TICKS)
+            // Solid press (> DEBOUNCE_MS * TICKS_PER_MS)
             key_drv = 1'b1;
-            wait_clks(DEBOUNCE_TICKS + 12);
+            wait_clks((DEBOUNCE_MS + 1) * TICKS_PER_MS + 12);
             key_drv = 1'b0;
-            wait_clks(DEBOUNCE_TICKS + 12);
+            wait_clks((DEBOUNCE_MS + 1) * TICKS_PER_MS + 12);
         end
     endtask
 
