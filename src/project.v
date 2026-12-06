@@ -339,7 +339,7 @@ module tt_um_pcider_eink_kitchen #(
     reg [7:0]  pix_byte;
     reg        pix_gen_active;
     reg        pix_byte_ready;
-    reg [12:0] pix_byte_cnt;
+    reg        pix_last_sent;
 
     // Select active slot's ASCII code directly from live state via shared single LUT
     reg [6:0] cur_ascii;
@@ -480,7 +480,7 @@ module tt_um_pcider_eink_kitchen #(
             pix_byte       <= 8'hFF;
             pix_gen_active <= 1'b0;
             pix_byte_ready <= 1'b0;
-            pix_byte_cnt   <= 13'd0;
+            pix_last_sent  <= 1'b0;
         end else begin
             // Latch redraw requests so they are never lost
             if (redraw_req) begin
@@ -685,7 +685,7 @@ module tt_um_pcider_eink_kitchen #(
                             pix_in_y       <= 1'b0;
                             pix_ly         <= 7'd0;
                             pix_bit        <= 3'd0;
-                            pix_byte_cnt   <= 13'd0;
+                            pix_last_sent  <= 1'b0;
                             pix_byte_ready <= 1'b0;
                             pix_gen_active <= 1'b1;
                             fsm_state      <= S_PIX_PRE;
@@ -731,7 +731,7 @@ module tt_um_pcider_eink_kitchen #(
                         spi_bit        <= 3'd0;
                         spi_shift      <= pix_byte;
                         spi_state      <= SPI_SHIFT;
-                        pix_byte_cnt   <= 13'd1;
+                        pix_last_sent  <= 1'b0;
                         pix_byte_ready <= 1'b0;
                         pix_gen_active <= 1'b1;
                         fsm_state      <= S_PIX_STREAM;
@@ -740,15 +740,11 @@ module tt_um_pcider_eink_kitchen #(
 
                 S_PIX_STREAM: begin
                     if (spi_byte_done) begin
-                        if (pix_byte_cnt < 13'd5000) begin
-                            spi_shift    <= pix_byte;
-                            pix_byte_cnt <= pix_byte_cnt + 13'd1;
+                        if (!pix_last_sent) begin
+                            spi_shift      <= pix_byte;
                             pix_byte_ready <= 1'b0;
-                            if (pix_byte_cnt < 13'd4999) begin
-                                pix_gen_active <= 1'b1;
-                            end else begin
-                                pix_gen_active <= 1'b0;
-                            end
+                            pix_last_sent  <= (pix_y == 8'd200);
+                            pix_gen_active <= (pix_y != 8'd200);
                         end else begin
                             spi_state <= SPI_HOLD;
                             fsm_state <= S_PIX_DONE;
