@@ -158,7 +158,6 @@ module tt_um_pcider_eink_kitchen #(
     reg [3:0]  min_ones;
     reg [2:0]  sec_tens;
     reg [3:0]  sec_ones;
-    reg [5:0]  alarm_sec;
     reg [9:0]  sec_cnt;
 
     // Next BCD value when decrementing timer by 10 seconds
@@ -207,7 +206,6 @@ module tt_um_pcider_eink_kitchen #(
             min_ones      <= 4'd0;
             sec_tens      <= 3'd0;
             sec_ones      <= 4'd0;
-            alarm_sec     <= 6'd0;
             sec_cnt       <= 10'd0;
         end else begin
             // 1-second millisecond counter
@@ -226,7 +224,6 @@ module tt_um_pcider_eink_kitchen #(
                 if (alarm_on) begin
                     // Silence active alarm
                     alarm_on  <= 1'b0;
-                    alarm_sec <= 6'd0;
                 end else if (ui_in[7]) begin
                     // TEXT mode: shift left and append ui_in[6:0]
                     text_buf0 <= text_buf1;
@@ -242,8 +239,7 @@ module tt_um_pcider_eink_kitchen #(
                     sec_ones      <= 4'd0;
                     timer_running <= 1'b1;
                     alarm_on      <= 1'b0;
-                    alarm_sec     <= 6'd0;
-                    sec_cnt       <= 10'd0;
+                            sec_cnt       <= 10'd0;
                     disp_kind     <= DISP_TIMER;
                 end
             end else if (timer_running && sec_tick) begin
@@ -258,17 +254,19 @@ module tt_um_pcider_eink_kitchen #(
                     if (last_ten_sec) begin
                         timer_running <= 1'b0;
                         alarm_on      <= 1'b1;
-                        alarm_sec     <= 6'd0;
+                        sec_tens      <= 3'd0;
                         disp_kind     <= DISP_DONE;
                     end
                 end
             end else if (alarm_on && sec_tick) begin
                 // Auto-stop alarm after 60 s
-                if (alarm_sec == 6'd59) begin
-                    alarm_on  <= 1'b0;
-                    alarm_sec <= 6'd0;
+                if ((sec_tens == 3'd5) && (sec_ones == 4'd9)) begin
+                    alarm_on <= 1'b0;
+                end else if (sec_ones == 4'd9) begin
+                    sec_ones <= 4'd0;
+                    sec_tens <= sec_tens + 3'd1;
                 end else begin
-                    alarm_sec <= alarm_sec + 6'd1;
+                    sec_ones <= sec_ones + 4'd1;
                 end
             end
         end
@@ -335,10 +333,6 @@ module tt_um_pcider_eink_kitchen #(
     reg [5:0]  pix_lx;
     reg        pix_in_y;
     reg [6:0]  pix_ly;
-    reg [2:0]  pix_bit;
-    reg [7:0]  pix_byte;
-    reg        pix_gen_active;
-    reg        pix_byte_ready;
     reg        pix_last_sent;
 
     // Select active slot's ASCII code directly from live state via shared single LUT
@@ -451,6 +445,8 @@ module tt_um_pcider_eink_kitchen #(
 
     wire start_redraw  = (fsm_state == S_IDLE) && redraw_pending;
     wire spi_byte_done = (spi_state == SPI_SHIFT) && (spi_bit == 3'd7) && (spi_div == 2'd3);
+    wire pix_bit_edge  = (spi_state == SPI_SHIFT) && (spi_div == 2'd3);
+    wire pix_adv       = (fsm_state == S_PIX_PRE) || ((fsm_state == S_PIX_STREAM) && pix_bit_edge && !pix_last_sent);
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -476,10 +472,6 @@ module tt_um_pcider_eink_kitchen #(
             pix_lx         <= 6'd0;
             pix_in_y       <= 1'b0;
             pix_ly         <= 7'd0;
-            pix_bit        <= 3'd0;
-            pix_byte       <= 8'hFF;
-            pix_gen_active <= 1'b0;
-            pix_byte_ready <= 1'b0;
             pix_last_sent  <= 1'b0;
         end else begin
             // Latch redraw requests so they are never lost
@@ -492,8 +484,7 @@ module tt_um_pcider_eink_kitchen #(
             // -----------------------------------------------------------------
             // Pixel generator step (runs 8 clocks to build 1 byte)
             // -----------------------------------------------------------------
-            if (pix_gen_active) begin
-                pix_byte <= {pix_byte[6:0], pix_val};
+            if (pix_adv) begin
 
                 if (pix_x == 8'd199) begin
                     pix_x    <= 8'd0;
@@ -526,13 +517,6 @@ module tt_um_pcider_eink_kitchen #(
                     end
                 end
 
-                if (pix_bit == 3'd7) begin
-                    pix_bit        <= 3'd0;
-                    pix_gen_active <= 1'b0;
-                    pix_byte_ready <= 1'b1;
-                end else begin
-                    pix_bit <= pix_bit + 3'd1;
-                end
             end
 
             // -----------------------------------------------------------------
@@ -684,10 +668,7 @@ module tt_um_pcider_eink_kitchen #(
                             pix_lx         <= 6'd0;
                             pix_in_y       <= 1'b0;
                             pix_ly         <= 7'd0;
-                            pix_bit        <= 3'd0;
                             pix_last_sent  <= 1'b0;
-                            pix_byte_ready <= 1'b0;
-                            pix_gen_active <= 1'b1;
                             fsm_state      <= S_PIX_PRE;
                         end else if (cmd_idx == 5'd28) begin
                             // Just finished 0x20 Master Activation
@@ -723,31 +704,25 @@ module tt_um_pcider_eink_kitchen #(
                 end
 
                 S_PIX_PRE: begin
-                    if (pix_byte_ready) begin
-                        dc_r           <= 1'b1;
-                        cs_n_r         <= 1'b0;
-                        sck_r          <= 1'b0;
-                        spi_div        <= 2'd0;
-                        spi_bit        <= 3'd0;
-                        spi_shift      <= pix_byte;
-                        spi_state      <= SPI_SHIFT;
-                        pix_last_sent  <= 1'b0;
-                        pix_byte_ready <= 1'b0;
-                        pix_gen_active <= 1'b1;
-                        fsm_state      <= S_PIX_STREAM;
-                    end
+                    dc_r          <= 1'b1;
+                    cs_n_r        <= 1'b0;
+                    sck_r         <= 1'b0;
+                    spi_div       <= 2'd0;
+                    spi_bit       <= 3'd0;
+                    spi_shift     <= {pix_val, 7'd0};
+                    spi_state     <= SPI_SHIFT;
+                    pix_last_sent <= 1'b0;
+                    fsm_state     <= S_PIX_STREAM;
                 end
 
                 S_PIX_STREAM: begin
-                    if (spi_byte_done) begin
-                        if (!pix_last_sent) begin
-                            spi_shift      <= pix_byte;
-                            pix_byte_ready <= 1'b0;
-                            pix_last_sent  <= (pix_y == 8'd200);
-                            pix_gen_active <= (pix_y != 8'd200);
-                        end else begin
+                    if (pix_bit_edge) begin
+                        if ((spi_bit == 3'd7) && pix_last_sent) begin
                             spi_state <= SPI_HOLD;
                             fsm_state <= S_PIX_DONE;
+                        end else begin
+                            spi_shift     <= {pix_val, 7'd0};
+                            pix_last_sent <= (pix_x == 8'd199) && (pix_y == 8'd199);
                         end
                     end
                 end
