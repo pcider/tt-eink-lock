@@ -3,7 +3,7 @@ project:
   title:        "Kitchen e-ink 7-segment display" # Project title
   author:       "cider" # Your name
   discord:      "" # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "Framebufferless SSD1681 200x200 e-ink 7-segment ASCII display and kitchen timer" # One line description of what your project does
+  description:  "Framebufferless SSD1681 200x200 e-ink 7-segment ASCII display, kitchen timer and CTF combination lock" # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     10000000 # Clock frequency in Hz (or 0 if not applicable)
 

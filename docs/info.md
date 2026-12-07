@@ -87,3 +87,9 @@ Connect a passive piezo buzzer (or small piezo transducer via a ~100 Ohm series 
 
 - **Full SSD1681 panel model & image capture**: run `bash test/run_eink.sh` from the repository root. This simulates reset, `"EGGS"` in `TEXT` mode, two wrong 5-character codes (wrong last character; wrong first character with the last 4 correct) that must stay locked, the correct code typed after other characters (must unlock, show the hidden word and set `uo[4]`), a 1-minute countdown (`01:00` through `"donE"`) + alarm/buzzer check + `KEY` silence in `TIMER` mode, checks all SSD1681 protocol rules, and writes viewable frames to `test/out/frame_<n>.pbm` and `test/out/frame_<n>.png`.
 - **Cocotb testbench**: run `make -C test` (used by `.github/workflows/test.yaml`).
+
+## Silicon art in Metal4
+
+The layout carries the outline of the Tamafopchi badge (a fox head with ears, a tail and a round screen), about 150 um tall, drawn in Metal4 after place and route. A few more drawings are hidden in the layout for reverse engineers to find; they are part of the CTF. All art is floating metal placed only where it keeps the GF180 spacing from every routed Metal4 wire, via and power stripe, so routing and timing are untouched; where the outline would cross a wire it is broken. The project is therefore submitted as a custom GDS (`gds/`, `lef/`, `gl/` from the same build, `.github/workflows/gds.yaml` uses `tt-gds-action/custom_gds`).
+
+Checked before submission: Tiny Tapeout precheck 13/13 on the final GDS (including the full KLayout GF180 DRC), and LVS extracted from the final GDS (not the DEF) against the powered netlist: circuits match uniquely.
