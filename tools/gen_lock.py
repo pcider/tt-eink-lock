@@ -8,12 +8,22 @@ and optionally writes a git-ignored Verilog header of hex codes for simulation.
 import argparse
 import os
 import random
+import re
 import sys
 
 
-def parse_word(value, name):
-    if len(value) != 4:
-        raise argparse.ArgumentTypeError(f"{name} must be exactly 4 characters")
+SECRET_MIN = 4
+SECRET_MAX = 8
+FLAG_LEN = 4
+
+
+def parse_word(value, name, min_len, max_len):
+    if not (min_len <= len(value) <= max_len):
+        if min_len == max_len:
+            raise argparse.ArgumentTypeError(f"{name} must be exactly {min_len} characters")
+        raise argparse.ArgumentTypeError(
+            f"{name} must be {min_len} to {max_len} characters"
+        )
     codes = [ord(ch) for ch in value]
     for ch, code in zip(value, codes):
         if code < 0 or code > 127:
@@ -33,6 +43,8 @@ def word_to_bits(codes):
 
 def build_circuit(secret_codes, flag_codes, seed):
     rng = random.Random(seed)
+    n_chars = len(secret_codes)
+    n_bits = 7 * n_chars
     secret_bits = word_to_bits(secret_codes)
     flag_bits = word_to_bits(flag_codes)
 
@@ -104,13 +116,13 @@ def build_circuit(secret_codes, flag_codes, seed):
         return rng.choice(opts)
 
     # 2. Input bit references
-    input_exprs = [f"c{ch}[{b}]" for ch in range(4) for b in range(7)]
+    input_exprs = [f"c{ch}[{b}]" for ch in range(n_chars) for b in range(7)]
 
-    # Random permutation of the 28 input bits
-    perm = list(range(28))
+    # Random permutation of the 7*N input bits
+    perm = list(range(n_bits))
     rng.shuffle(perm)
 
-    # Step 2a: Masked / linearly mixed input wires u_k (28 gates)
+    # Step 2a: Masked / linearly mixed input wires u_k (7*N gates)
     # Using invertible triangular GF(2) mixing + random constant mask
     u_nodes = []
     for k, bit_idx in enumerate(perm):
@@ -127,7 +139,7 @@ def build_circuit(secret_codes, flag_codes, seed):
             target_val = secret_bits[bit_idx] ^ mask_val
         u_nodes.append((nid, target_val))
 
-    # Step 2b: Compare each u_k against target_val via constant pool with random polarity (28 gates)
+    # Step 2b: Compare each u_k against target_val via constant pool with random polarity (7*N gates)
     # leaf_pol == 1 means leaf evaluates to 1 when matched; 0 means leaf evaluates to 0 when matched.
     leaves = []
     for k, (u_id, t_val) in enumerate(u_nodes):
@@ -143,7 +155,7 @@ def build_circuit(secret_codes, flag_codes, seed):
         add_node(nid, op, (u_id, c_wire), [u_id, c_wire])
         leaves.append((nid, pol))
 
-    # Step 2c: Fold the 28 leaves into a single active-high match signal (27 gates)
+    # Step 2c: Fold the 7*N leaves into a single active-high match signal (7*N-1 gates)
     # Randomly pair active frontier nodes with randomized De Morgan polarities.
     frontier = list(leaves)
     tree_idx = 0
@@ -175,9 +187,9 @@ def build_circuit(secret_codes, flag_codes, seed):
 
     # 3. Flag bits (28 gates) from random XOR/XNOR pairs of constant wires
     flag_pool = list(const_pool)
-    flag_perm = list(range(28))
+    flag_perm = list(range(7 * FLAG_LEN))
     rng.shuffle(flag_perm)
-    flag_node_ids = [None] * 28
+    flag_node_ids = [None] * (7 * FLAG_LEN)
 
     for f_idx in flag_perm:
         target = flag_bits[f_idx]
@@ -228,7 +240,7 @@ def build_circuit(secret_codes, flag_codes, seed):
 
 def eval_circuit(nodes, topo, match_node_id, flag_node_ids, codes):
     bits = word_to_bits(codes)
-    in_map = {f"c{ch}[{b}]": bits[ch * 7 + b] for ch in range(4) for b in range(7)}
+    in_map = {f"c{ch}[{b}]": bits[ch * 7 + b] for ch in range(len(codes)) for b in range(7)}
     in_map["1'b0"] = 0
     in_map["1'b1"] = 1
 
@@ -265,7 +277,7 @@ def eval_circuit(nodes, topo, match_node_id, flag_node_ids, codes):
 
     match_val = vals[match_node_id]
     out_flags = []
-    for ch in range(4):
+    for ch in range(FLAG_LEN):
         code = 0
         for b in range(7):
             code |= vals[flag_node_ids[ch * 7 + b]] << b
@@ -280,7 +292,8 @@ def verify_circuit(nodes, topo, match_node_id, flag_node_ids, secret_codes, flag
         raise RuntimeError("Self-check failed on exact secret")
 
     # Every single-bit flip of the secret must fail to match
-    for ch in range(4):
+    n_chars = len(secret_codes)
+    for ch in range(n_chars):
         for b in range(7):
             alt = list(secret_codes)
             alt[ch] ^= 1 << b
@@ -291,12 +304,21 @@ def verify_circuit(nodes, topo, match_node_id, flag_node_ids, secret_codes, flag
     # Random non-secret inputs must not match
     check_rng = random.Random(seed ^ 0x5A5A5A5A)
     for _ in range(100):
-        cand = [check_rng.randrange(128) for _ in range(4)]
+        cand = [check_rng.randrange(128) for _ in range(n_chars)]
         if cand == secret_codes:
             continue
         m_c, f_c = eval_circuit(nodes, topo, match_node_id, flag_node_ids, cand)
         if m_c != 0 or f_c != flag_codes:
             raise RuntimeError("Self-check failed on random non-secret input")
+
+    # Every rotation of the secret (other than itself) must fail to match
+    for r in range(1, n_chars):
+        cand = secret_codes[r:] + secret_codes[:r]
+        if cand == secret_codes:
+            continue
+        m_c, f_c = eval_circuit(nodes, topo, match_node_id, flag_node_ids, cand)
+        if m_c != 0 or f_c != flag_codes:
+            raise RuntimeError("Self-check failed on rotated secret")
 
 
 def format_expr(op, args):
@@ -325,7 +347,7 @@ def format_expr(op, args):
     raise ValueError(f"Unknown op {op}")
 
 
-def render_verilog(nodes, topo, wire_map, match_node_id, flag_node_ids):
+def render_verilog(nodes, topo, wire_map, match_node_id, flag_node_ids, n_chars):
     lines = [
         "/*",
         " * Copyright (c) 2026 cider",
@@ -337,11 +359,11 @@ def render_verilog(nodes, topo, wire_map, match_node_id, flag_node_ids):
         "`default_nettype none",
         "`timescale 1ns / 1ps",
         "",
+        f"// c0 is the oldest of the last {n_chars} typed characters, c{n_chars - 1} the newest.",
         "module lock_core (",
-        "    input  wire [6:0] c0,",
-        "    input  wire [6:0] c1,",
-        "    input  wire [6:0] c2,",
-        "    input  wire [6:0] c3,",
+    ]
+    lines += [f"    input  wire [6:0] c{ch}," for ch in range(n_chars)]
+    lines += [
         "    output wire       match,",
         "    output wire [6:0] flag0,",
         "    output wire [6:0] flag1,",
@@ -364,7 +386,7 @@ def render_verilog(nodes, topo, wire_map, match_node_id, flag_node_ids):
 
     lines.append("")
     lines.append(f"    assign match = {wire_map[match_node_id]};")
-    for ch in range(4):
+    for ch in range(FLAG_LEN):
         bit_wires = [wire_map[flag_node_ids[ch * 7 + b]] for b in range(6, -1, -1)]
         lines.append(f"    assign flag{ch} = {{{', '.join(bit_wires)}}};")
     lines.append("")
@@ -377,6 +399,7 @@ def render_test_header(secret_codes, flag_codes):
     lines = [
         "// Auto-generated by tools/gen_lock.py (git-ignored).",
         "// Hex ASCII codes only.",
+        f"`define LOCK_N {len(secret_codes)}",
     ]
     for i, code in enumerate(secret_codes):
         lines.append(f"`define LOCK_S{i} 7'h{code:02x}")
@@ -386,15 +409,30 @@ def render_test_header(secret_codes, flag_codes):
     return "\n".join(lines)
 
 
+def check_project_len(n_chars, path="src/project.v"):
+    # src/project.v keeps a typed-character history sized by LOCK_LEN; warn on mismatch
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        m = re.search(r"localparam\s+integer\s+LOCK_LEN\s*=\s*(\d+)", f.read())
+    if m and int(m.group(1)) != n_chars:
+        sys.stderr.write(
+            f"WARNING: {path} has LOCK_LEN = {m.group(1)} but the code has {n_chars} "
+            "characters; update LOCK_LEN and the lock_core ports in project.v.\n"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Generate structural Verilog for lock_core."
     )
     parser.add_argument(
-        "--secret", required=True, help="4-character 7-bit ASCII secret word"
+        "--secret",
+        required=True,
+        help=f"{SECRET_MIN} to {SECRET_MAX}-character 7-bit ASCII secret code",
     )
     parser.add_argument(
-        "--flag", required=True, help="4-character 7-bit ASCII flag word"
+        "--flag", required=True, help=f"{FLAG_LEN}-character 7-bit ASCII flag word"
     )
     parser.add_argument(
         "--seed", required=True, type=int, help="Deterministic integer RNG seed"
@@ -410,8 +448,8 @@ def main():
     args = parser.parse_args()
 
     try:
-        secret_codes = parse_word(args.secret, "--secret")
-        flag_codes = parse_word(args.flag, "--flag")
+        secret_codes = parse_word(args.secret, "--secret", SECRET_MIN, SECRET_MAX)
+        flag_codes = parse_word(args.flag, "--flag", FLAG_LEN, FLAG_LEN)
     except argparse.ArgumentTypeError as exc:
         parser.error(str(exc))
 
@@ -422,7 +460,9 @@ def main():
         nodes, topo, match_node_id, flag_node_ids, secret_codes, flag_codes, args.seed
     )
 
-    verilog_text = render_verilog(nodes, topo, wire_map, match_node_id, flag_node_ids)
+    verilog_text = render_verilog(
+        nodes, topo, wire_map, match_node_id, flag_node_ids, len(secret_codes)
+    )
     out_dir = os.path.dirname(args.out)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
@@ -436,7 +476,8 @@ def main():
         with open(args.test_out, "w", encoding="utf-8") as f:
             f.write(render_test_header(secret_codes, flag_codes))
 
-    print(f"Wrote {args.out} ({len(topo)} gates)")
+    print(f"Wrote {args.out} ({len(topo)} gates, {len(secret_codes)}-character code)")
+    check_project_len(len(secret_codes))
     if args.test_out:
         print(f"Wrote {args.test_out}")
     return 0

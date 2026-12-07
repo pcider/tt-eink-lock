@@ -28,7 +28,7 @@ You can also include images in this folder and reference them in the markdown. E
 - **TEXT mode (`ui[7] = 1`)**: Each debounced rising edge of `KEY` (`uio[2]`, 20 ms debounce) shifts the 4-character buffer left by one slot, appends the 7-bit ASCII code on `ui[6:0]`, and triggers a redraw.
 - **TIMER mode (`ui[7] = 0`)**: A debounced `KEY` press loads `MM = ui[5:0]` (`0` maps to `1` minute) and `SS = 00`, starts counting down once per second, and displays `MM:SS` with the colon. The panel redraws on start, every time seconds is a multiple of 10 (`:50`, `:40`, `:30`, `:20`, `:10`), and at `00:00`. At `00:00` the timer stops, asserts `ALARM` (`uo[2] = 1`), drives a ~2 kHz square wave on `BUZZER` (`uo[0]`), and redraws `"donE"`. Pressing `KEY` silences the alarm immediately; it also stops automatically after 60 s.
 - **Queued redraws & deep sleep**: Each redraw pulses `RSTB` low for 10 ms, waits 10 ms and `BUSY = 0` (with a 5 s timeout so the chip never hangs if no panel is connected), runs the full SSD1681 init + `0x24` pixel stream + `0x22 F7` / `0x20` OTP refresh, waits for `BUSY = 0`, and puts the panel into deep sleep (`0x10 0x01`). Any redraw requested while an update is in progress is latched and executed right after the current update finishes.
-- **CTF lock**: Entering a hidden 4-character code in `TEXT` mode unlocks a hidden message on the display and sets `uo[4]` high until reset.
+- **CTF lock**: Entering a hidden 5-character code in `TEXT` mode unlocks a hidden 4-character message on the display and sets `uo[4]` high until reset. The lock compares the last 5 characters typed (the 4-character display buffer plus one older character register, all reset to spaces), so the panel only ever shows the last 4 characters of the code, and earlier characters typed before the code do not matter.
 
 ## Pinout
 
@@ -85,5 +85,5 @@ Connect a passive piezo buzzer (or small piezo transducer via a ~100 Ohm series 
 
 ### Simulation tests
 
-- **Full SSD1681 panel model & image capture**: run `bash test/run_eink.sh` from the repository root. This simulates reset, `"EGGS"` in `TEXT` mode, a 1-minute countdown (`01:00` through `"donE"`) + alarm/buzzer check + `KEY` silence in `TIMER` mode, checks all SSD1681 protocol rules, and writes viewable frames to `test/out/frame_<n>.pbm` and `test/out/frame_<n>.png`.
+- **Full SSD1681 panel model & image capture**: run `bash test/run_eink.sh` from the repository root. This simulates reset, `"EGGS"` in `TEXT` mode, two wrong 5-character codes (wrong last character; wrong first character with the last 4 correct) that must stay locked, the correct code typed after other characters (must unlock, show the hidden word and set `uo[4]`), a 1-minute countdown (`01:00` through `"donE"`) + alarm/buzzer check + `KEY` silence in `TIMER` mode, checks all SSD1681 protocol rules, and writes viewable frames to `test/out/frame_<n>.pbm` and `test/out/frame_<n>.png`.
 - **Cocotb testbench**: run `make -C test` (used by `.github/workflows/test.yaml`).

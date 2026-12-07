@@ -21,23 +21,30 @@ flag_env = os.environ.get("LOCK_FLAG")
 hdr_path = "test/lock_params.vh"
 
 if secret_env is not None or flag_env is not None:
-    if not (secret_env and flag_env and len(secret_env) == 4 and len(flag_env) == 4):
-        sys.stderr.write("ERROR: LOCK_SECRET and LOCK_FLAG must both be 4-character strings.\n")
+    if not (secret_env and flag_env and 4 <= len(secret_env) <= 8 and len(flag_env) == 4):
+        sys.stderr.write("ERROR: LOCK_SECRET must be 4 to 8 characters and LOCK_FLAG 4 characters.\n")
         sys.exit(1)
     s_codes = [ord(c) for c in secret_env]
     f_codes = [ord(c) for c in flag_env]
 elif os.path.exists(hdr_path):
     vals = {}
+    n_chars = None
     with open(hdr_path, encoding="utf-8") as f:
         for line in f:
-            m = re.match(r"^\s*\x60define\s+(LOCK_[SF][0-3])\s+7'h([0-9a-fA-F]{2})\b", line)
+            m = re.match(r"^\s*\x60define\s+(LOCK_[SF][0-7])\s+7'h([0-9a-fA-F]{2})\b", line)
             if m:
                 vals[m.group(1)] = int(m.group(2), 16)
-    keys = [f"LOCK_S{i}" for i in range(4)] + [f"LOCK_F{i}" for i in range(4)]
+            m = re.match(r"^\s*\x60define\s+LOCK_N\s+(\d+)\b", line)
+            if m:
+                n_chars = int(m.group(1))
+    if n_chars is None or not (4 <= n_chars <= 8):
+        sys.stderr.write(f"ERROR: missing or bad LOCK_N in {hdr_path}. Regenerate with tools/gen_lock.py.\n")
+        sys.exit(1)
+    keys = [f"LOCK_S{i}" for i in range(n_chars)] + [f"LOCK_F{i}" for i in range(4)]
     if any(k not in vals for k in keys):
         sys.stderr.write(f"ERROR: incomplete defines in {hdr_path}. Regenerate with tools/gen_lock.py.\n")
         sys.exit(1)
-    s_codes = [vals[f"LOCK_S{i}"] for i in range(4)]
+    s_codes = [vals[f"LOCK_S{i}"] for i in range(n_chars)]
     f_codes = [vals[f"LOCK_F{i}"] for i in range(4)]
 else:
     sys.stderr.write(
@@ -46,10 +53,10 @@ else:
     )
     sys.exit(1)
 
-for i, v in enumerate(s_codes):
-    print(f"LOCK_S{i}_HEX='{v:02x}'")
-for i, v in enumerate(f_codes):
-    print(f"LOCK_F{i}_HEX='{v:02x}'")
+defs = [f"-DLOCK_N={len(s_codes)}"]
+defs += [f"-DLOCK_S{i}=7'h{v:02x}" for i, v in enumerate(s_codes)]
+defs += [f"-DLOCK_F{i}=7'h{v:02x}" for i, v in enumerate(f_codes)]
+print("LOCK_DEFS=(" + " ".join(f'"{d}"' for d in defs) + ")")
 print("LOCK_S_HEX='" + ",".join(f"{v:02x}" for v in s_codes) + "'")
 print("LOCK_F_HEX='" + ",".join(f"{v:02x}" for v in f_codes) + "'")
 PYEOF
@@ -61,14 +68,7 @@ rm -f "$OUT_DIR"/frame_*.pbm "$OUT_DIR"/frame_*.png "$OUT_DIR"/frames.txt "$OUT_
 
 echo "[1/3] Compiling RTL + SSD1681 testbench..."
 "$IVERILOG" -g2012 -Wall -Itest \
-    -DLOCK_S0="7'h${LOCK_S0_HEX}" \
-    -DLOCK_S1="7'h${LOCK_S1_HEX}" \
-    -DLOCK_S2="7'h${LOCK_S2_HEX}" \
-    -DLOCK_S3="7'h${LOCK_S3_HEX}" \
-    -DLOCK_F0="7'h${LOCK_F0_HEX}" \
-    -DLOCK_F1="7'h${LOCK_F1_HEX}" \
-    -DLOCK_F2="7'h${LOCK_F2_HEX}" \
-    -DLOCK_F3="7'h${LOCK_F3_HEX}" \
+    "${LOCK_DEFS[@]}" \
     -o "$OUT_DIR/tb_eink.vvp" \
     src/ascii_7seg.v \
     src/lock.v \
@@ -109,21 +109,35 @@ else:
 s_word = "".join(chr(int(h, 16)) for h in os.environ["LOCK_S_HEX"].split(","))
 f_word = "".join(chr(int(h, 16)) for h in os.environ["LOCK_F_HEX"].split(","))
 
-expected_frames = [
-    ("    ", False, "Post-reset blank frame with 2px border"),
-    ("   E", False, "TEXT mode: entered 'E'"),
-    ("  EG", False, "TEXT mode: entered 'G'"),
-    (" EGG", False, "TEXT mode: entered 'G'"),
-    ("EGGS", False, "TEXT mode: entered 'S'"),
-    ("GGSS", False, "TEXT mode: wrong word char 1 ('S', locked)"),
-    ("GSSA", False, "TEXT mode: wrong word char 2 ('A', locked)"),
-    ("SSAL", False, "TEXT mode: wrong word char 3 ('L', locked)"),
-    ("SALT", False, "TEXT mode: wrong word char 4 ('T', locked)"),
-    ("ALT" + s_word[0], False, "TEXT mode: secret char 1 (locked)"),
-    ("LT" + s_word[:2], False, "TEXT mode: secret char 2 (locked)"),
-    ("T" + s_word[:3], False, "TEXT mode: secret char 3 (locked)"),
-    (f_word, False, "TEXT mode: secret char 4 -> unlocked (flag)"),
-    (f_word, False, "TEXT mode: extra char while unlocked (still flag)"),
+# Same TEXT-mode key sequence as test/tb_eink.v; the lock compares the last N
+# typed chars, the panel shows the last 4 (or the flag once unlocked).
+n = len(s_word)
+flip = lambda c: chr(ord(c) ^ 1)
+typed = [(c, "TEXT mode: entered " + repr(c)) for c in "EGGS"]
+typed += [(c, f"wrong code (last char wrong): char {i + 1}/{n}")
+          for i, c in enumerate(s_word[:-1] + flip(s_word[-1]))]
+typed += [(c, f"wrong code (first char wrong): char {i + 1}/{n}")
+          for i, c in enumerate(flip(s_word[0]) + s_word[1:])]
+typed += [(c, f"secret code after other chars: char {i + 1}/{n}")
+          for i, c in enumerate(s_word)]
+typed += [("X", "extra char while unlocked (still flag)")]
+
+expected_frames = [("    ", False, "Post-reset blank frame with 2px border")]
+disp = " " * 4
+hist = " " * n
+unlocked = False
+for c, desc in typed:
+    disp = disp[1:] + c
+    hist = hist[1:] + c
+    if hist == s_word:
+        unlocked = True
+    expected_frames.append((f_word if unlocked else disp, False,
+                            desc + (" -> unlocked (flag)" if unlocked else " (locked)")))
+if not unlocked:
+    print("FAIL: frame model never unlocked")
+    sys.exit(1)
+
+expected_frames += [
     ("0100", True,  "TIMER mode: 01:00 (start, lock_status stays 1)"),
     ("0050", True,  "TIMER mode: 00:50"),
     ("0040", True,  "TIMER mode: 00:40"),

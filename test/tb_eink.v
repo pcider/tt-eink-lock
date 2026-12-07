@@ -1,7 +1,7 @@
 `default_nettype none
 `timescale 1ns / 1ps
 
-`ifndef LOCK_S0
+`ifndef LOCK_N
 `include "lock_params.vh"
 `endif
 
@@ -538,11 +538,88 @@ module tb_eink;
     endtask
 
     // =========================================================================
+    // Lock model: the DUT unlocks once the last LOCK_N typed chars equal the
+    // secret from tools/gen_lock.py; the panel shows the last 4 typed chars
+    // (or the 4-char flag once unlocked).
+    // =========================================================================
+    localparam integer LOCK_N = `LOCK_N;
+
+    reg [6:0] secret [0:7];
+    reg [6:0] hist   [0:7];
+    reg       exp_unlocked;
+    integer   exp_frames;
+    integer   mi;
+
+    initial begin
+        secret[0] = `LOCK_S0;
+        secret[1] = `LOCK_S1;
+        secret[2] = `LOCK_S2;
+        secret[3] = `LOCK_S3;
+`ifdef LOCK_S4
+        secret[4] = `LOCK_S4;
+`endif
+`ifdef LOCK_S5
+        secret[5] = `LOCK_S5;
+`endif
+`ifdef LOCK_S6
+        secret[6] = `LOCK_S6;
+`endif
+`ifdef LOCK_S7
+        secret[7] = `LOCK_S7;
+`endif
+        for (mi = 0; mi < 8; mi = mi + 1) hist[mi] = 7'h20;
+        exp_unlocked = 1'b0;
+        exp_frames   = 1;
+    end
+
+    // Type one char in TEXT mode, update the model and check frames + uo[4]
+    task automatic type_char(input [6:0] ch);
+        integer m;
+        reg     hit;
+        begin
+            ui_in = {1'b1, ch};
+            wait_clks(5);
+            press_key();
+            wait_panel_idle(250_000);
+
+            for (m = 0; m < LOCK_N - 1; m = m + 1) hist[m] = hist[m + 1];
+            hist[LOCK_N - 1] = ch;
+            hit = 1'b1;
+            for (m = 0; m < LOCK_N; m = m + 1)
+                if (hist[m] !== secret[m]) hit = 1'b0;
+            if (hit) exp_unlocked = 1'b1;
+            exp_frames = exp_frames + 1;
+
+            if (frame_count != exp_frames) begin
+                $display("ERROR [TB]: expected %0d frames after char 0x%02h, got %0d",
+                         exp_frames, ch, frame_count);
+                err_count = err_count + 1;
+            end
+            if (lock_status !== exp_unlocked) begin
+                $display("ERROR [TB]: lock_status=%b after char 0x%02h, expected %b",
+                         lock_status, ch, exp_unlocked);
+                err_count = err_count + 1;
+            end
+        end
+    endtask
+
+    task automatic expect_locked_model(input [8*24-1:0] where);
+        begin
+            if (exp_unlocked) begin
+                $display("ERROR [TB]: test sequence unlocks the secret early (%0s); change the test words",
+                         where);
+                err_count = err_count + 1;
+            end
+        end
+    endtask
+
+    // =========================================================================
     // Main Test Scenario
     // =========================================================================
     integer buz_edges;
     reg     prev_buz;
     integer k;
+    integer j;
 
     initial begin
         ena     = 1'b1;
@@ -561,114 +638,47 @@ module tb_eink;
             err_count = err_count + 1;
         end
 
-        // 2. TEXT mode: enter 'E', 'G', 'G', 'S'
+        // 2. TEXT mode: enter 'E', 'G', 'G', 'S' (locked)
         $display("=== Phase 2: TEXT mode (E, G, G, S) ===");
-        ui_in = {1'b1, 7'h45}; // 'E'
-        wait_clks(5);
-        press_key();
-        wait_panel_idle(250_000);
+        type_char(7'h45); // 'E'
+        type_char(7'h47); // 'G'
+        type_char(7'h47); // 'G'
+        type_char(7'h53); // 'S'
+        expect_locked_model("EGGS");
 
-        ui_in = {1'b1, 7'h47}; // 'G'
-        wait_clks(5);
-        press_key();
-        wait_panel_idle(250_000);
+        // 2b. Wrong code: first LOCK_N-1 secret chars, last char wrong -> stays locked
+        $display("=== Phase 2b: wrong code (last char wrong, %0d chars) ===", LOCK_N);
+        for (j = 0; j < LOCK_N - 1; j = j + 1) type_char(secret[j]);
+        type_char(secret[LOCK_N - 1] ^ 7'h01);
+        expect_locked_model("wrong last char");
 
-        ui_in = {1'b1, 7'h47}; // 'G'
-        wait_clks(5);
-        press_key();
-        wait_panel_idle(250_000);
-
-        ui_in = {1'b1, 7'h53}; // 'S'
-        wait_clks(5);
-        press_key();
-        wait_panel_idle(250_000);
-
-        if (frame_count != 5) begin
-            $display("ERROR [TB]: expected 5 frames after EGGS, got %0d", frame_count);
-            err_count = err_count + 1;
-        end
+        // 2c. Wrong code: first char wrong, rest right. The panel then shows the
+        // correct last 4 chars, but all LOCK_N chars count -> stays locked
+        $display("=== Phase 2c: wrong code (first char wrong) ===");
+        type_char(secret[0] ^ 7'h01);
+        for (j = 1; j < LOCK_N; j = j + 1) type_char(secret[j]);
+        expect_locked_model("wrong first char");
         if (lock_status !== 1'b0) begin
-            $display("ERROR [TB]: expected lock_status=0 after EGGS");
+            $display("ERROR [TB]: unlocked with a wrong first char (only the last 4 matched)");
             err_count = err_count + 1;
         end
 
-        // 2b. TEXT mode: enter wrong 4-letter word ("SALT") -> stays locked
-        $display("=== Phase 2b: TEXT mode wrong word (S, A, L, T) ===");
-        ui_in = {1'b1, 7'h53}; // 'S'
-        wait_clks(5);
-        press_key();
-        wait_panel_idle(250_000);
-
-        ui_in = {1'b1, 7'h41}; // 'A'
-        wait_clks(5);
-        press_key();
-        wait_panel_idle(250_000);
-
-        ui_in = {1'b1, 7'h4C}; // 'L'
-        wait_clks(5);
-        press_key();
-        wait_panel_idle(250_000);
-
-        ui_in = {1'b1, 7'h54}; // 'T'
-        wait_clks(5);
-        press_key();
-        wait_panel_idle(250_000);
-
-        if (frame_count != 9) begin
-            $display("ERROR [TB]: expected 9 frames after SALT, got %0d", frame_count);
-            err_count = err_count + 1;
-        end
-        if (lock_status !== 1'b0) begin
-            $display("ERROR [TB]: expected lock_status=0 after wrong word");
-            err_count = err_count + 1;
-        end
-
-        // 2c. TEXT mode: enter secret word from generator defines -> unlocks and shows flag
-        $display("=== Phase 2c: TEXT mode secret unlock ===");
-        ui_in = {1'b1, `LOCK_S0};
-        wait_clks(5);
-        press_key();
-        wait_panel_idle(250_000);
-
-        ui_in = {1'b1, `LOCK_S1};
-        wait_clks(5);
-        press_key();
-        wait_panel_idle(250_000);
-
-        ui_in = {1'b1, `LOCK_S2};
-        wait_clks(5);
-        press_key();
-        wait_panel_idle(250_000);
-
+        // 2d. Correct code typed after other chars -> unlocks on the last char
+        $display("=== Phase 2d: secret code after other chars ===");
+        for (j = 0; j < LOCK_N - 1; j = j + 1) type_char(secret[j]);
+        expect_locked_model("secret prefix");
         if (lock_status !== 1'b0) begin
             $display("ERROR [TB]: expected lock_status=0 before final secret char");
             err_count = err_count + 1;
         end
-
-        ui_in = {1'b1, `LOCK_S3};
-        wait_clks(5);
-        press_key();
-        wait_panel_idle(250_000);
-
-        if (frame_count != 13) begin
-            $display("ERROR [TB]: expected 13 frames after unlock, got %0d", frame_count);
-            err_count = err_count + 1;
-        end
-        if (lock_status !== 1'b1) begin
-            $display("ERROR [TB]: expected lock_status=1 after secret word");
+        type_char(secret[LOCK_N - 1]);
+        if (!exp_unlocked || lock_status !== 1'b1) begin
+            $display("ERROR [TB]: expected lock_status=1 after secret code");
             err_count = err_count + 1;
         end
 
         // Enter another character in TEXT mode: lock_status stays 1 and flag stays displayed
-        ui_in = {1'b1, 7'h58}; // 'X'
-        wait_clks(5);
-        press_key();
-        wait_panel_idle(250_000);
-
-        if (frame_count != 14) begin
-            $display("ERROR [TB]: expected 14 frames after post-unlock char, got %0d", frame_count);
-            err_count = err_count + 1;
-        end
+        type_char(7'h58); // 'X'
         if (lock_status !== 1'b1) begin
             $display("ERROR [TB]: expected lock_status=1 to remain latched after extra char");
             err_count = err_count + 1;
@@ -703,8 +713,8 @@ module tb_eink;
         // Wait for 'donE' frame to finish redrawing
         wait_panel_idle(250_000);
 
-        if (frame_count != 21) begin
-            $display("ERROR [TB]: expected 21 total frames (0..20), got %0d", frame_count);
+        if (frame_count != exp_frames + 7) begin
+            $display("ERROR [TB]: expected %0d total frames, got %0d", exp_frames + 7, frame_count);
             err_count = err_count + 1;
         end
         if (lock_status !== 1'b1) begin
